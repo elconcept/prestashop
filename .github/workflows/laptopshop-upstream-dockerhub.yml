@@ -1,0 +1,102 @@
+name: LaptopShop - sync upstream and build Docker Hub image
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: laptopshop-upstream-build
+  cancel-in-progress: false
+
+jobs:
+  sync-upstream:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+    steps:
+      - name: Checkout fork with full history
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Merge upstream without overwriting local changes
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/PrestaShop/docker.git
+          git fetch --no-tags upstream master
+          before=$(git rev-parse HEAD)
+          git merge --no-edit upstream/master
+          after=$(git rev-parse HEAD)
+          if [ "$before" != "$after" ]; then
+            git push origin HEAD:master
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-push:
+    needs: sync-upstream
+    if: >-
+      always() &&
+      (needs.sync-upstream.result == 'success' || needs.sync-upstream.result == 'skipped') &&
+      (github.event_name != 'schedule' || needs.sync-upstream.outputs.changed == 'true')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout latest fork code
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Validate Docker Hub credentials
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKERHUB_USERNAME" || { echo "::error::Missing DOCKERHUB_USERNAME secret"; exit 1; }
+          test -n "$DOCKERHUB_TOKEN" || { echo "::error::Missing DOCKERHUB_TOKEN secret"; exit 1; }
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build unmodified upstream PHP/PrestaShop base
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --tag prestashop/base:8.5-apache \
+            --file base/images/8.5-apache/Dockerfile \
+            base/images/8.5-apache
+
+      - name: Build and push validated release as sha tag and latest
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          image="${DOCKERHUB_USERNAME}/laptopshop-prestashop"
+          commit=$(git rev-parse --short=12 HEAD)
+          docker build \
+            --tag "${image}:git-${commit}" \
+            --tag "${image}:latest" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --file images/9.2.1-6.1-classic/8.5-apache/Dockerfile \
+            images/9.2.1-6.1-classic/8.5-apache
+          docker push "${image}:git-${commit}"
+          docker push "${image}:latest"
