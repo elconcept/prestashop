@@ -54,6 +54,9 @@ jobs:
       (needs.sync-upstream.result == 'success' || needs.sync-upstream.result == 'skipped') &&
       (github.event_name != 'schedule' || needs.sync-upstream.outputs.changed == 'true')
     runs-on: ubuntu-24.04
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || 'concept5400' }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKERHUB_PAT }}
     steps:
       - name: Checkout latest fork code
         uses: actions/checkout@v4
@@ -62,19 +65,16 @@ jobs:
 
       - name: Validate Docker Hub credentials
         shell: bash
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$DOCKERHUB_USERNAME" || { echo "::error::Missing DOCKERHUB_USERNAME secret"; exit 1; }
-          test -n "$DOCKERHUB_TOKEN" || { echo "::error::Missing DOCKERHUB_TOKEN secret"; exit 1; }
+          test -n "$DOCKERHUB_USERNAME" || { echo "::error::Missing Docker Hub username variable"; exit 1; }
+          test -n "$DOCKERHUB_TOKEN" || { echo "::error::Missing DOCKERHUB_TOKEN or DOCKERHUB_PAT secret"; exit 1; }
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
 
       - name: Build unmodified upstream PHP/PrestaShop base
         shell: bash
@@ -86,8 +86,6 @@ jobs:
 
       - name: Build and push validated release as sha tag and latest
         shell: bash
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
           image="${DOCKERHUB_USERNAME}/laptopshop-prestashop"
